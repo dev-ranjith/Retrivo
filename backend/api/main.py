@@ -1,4 +1,9 @@
 
+from collections import deque
+from contextlib import contextmanager
+from threading import Lock
+from time import monotonic
+
 from typing import Annotated
 
 from fastapi import (
@@ -57,6 +62,144 @@ app = FastAPI(
     description="Consumer Recovery Agent",
     version="0.1.0",
 )
+
+
+
+MAX_UPLOAD_REQUEST_BYTES = 27 * 1024 * 1024
+MAX_STANDARD_REQUEST_BYTES = 256 * 1024
+
+
+class RequestSizeLimitMiddleware:
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        method = scope.get("method", "")
+        path = scope.get("path", "")
+
+        if method == "POST" and path.rstrip("/") == "/api/cases":
+            limit = MAX_UPLOAD_REQUEST_BYTES
+        else:
+            limit = MAX_STANDARD_REQUEST_BYTES
+
+        async def reject(status_code, detail):
+
+            response = JSONResponse(
+                status_code=status_code,
+                content={"detail": detail},
+                headers={
+                    "Cache-Control": "no-store",
+                    "X-Content-Type-Options": "nosniff",
+                    "Referrer-Policy": "no-referrer",
+                },
+            )
+
+            await response(scope, receive, send)
+
+        lengths = [
+            value
+            for key, value in scope.get("headers", [])
+            if key.lower() == b"content-length"
+        ]
+
+        if lengths:
+
+            try:
+
+                if len(lengths) != 1 or not lengths[0].isdigit():
+                    raise ValueError
+
+                declared_length = int(lengths[0])
+
+            except ValueError:
+
+                await reject(
+                    400,
+                    "Invalid request length.",
+                )
+                return
+
+            if declared_length > limit:
+
+                await reject(
+                    413,
+                    "Request exceeds the allowed size.",
+                )
+                return
+
+        chunks = []
+        received_bytes = 0
+
+        while True:
+
+            message = await receive()
+
+            if message["type"] == "http.disconnect":
+                return
+
+            if message["type"] != "http.request":
+                continue
+
+            body = message.get("body", b"")
+            received_bytes += len(body)
+
+            if received_bytes > limit:
+
+                await reject(
+                    413,
+                    "Request exceeds the allowed size.",
+                )
+                return
+
+            if body:
+                chunks.append(body)
+
+            if not message.get("more_body", False):
+                break
+
+        index = 0
+
+        async def replay_receive():
+
+            nonlocal index
+
+            if index < len(chunks):
+
+                body = chunks[index]
+                index += 1
+
+                return {
+                    "type": "http.request",
+                    "body": body,
+                    "more_body": index < len(chunks),
+                }
+
+            if index == 0:
+
+                index += 1
+
+                return {
+                    "type": "http.request",
+                    "body": b"",
+                    "more_body": False,
+                }
+
+            return await receive()
+
+        await self.app(
+            scope,
+            replay_receive,
+            send,
+        )
+
+
+app.add_middleware(RequestSizeLimitMiddleware)
 
 
 security = HTTPBearer(auto_error=False)
@@ -355,6 +498,83 @@ async def security_headers(request: Request, call_next):
 # Internal Case Operations
 # --------------------------------------------------
 
+
+_usage_lock = Lock()
+_usage_history = {}
+_active_users = set()
+
+MAX_TRACKED_USERS = 10000
+MAX_ACTIVE_WORKFLOWS = 2
+
+
+@contextmanager
+def protect_expensive_operation(user_id, operation):
+
+    now = monotonic()
+    limit = 5 if operation == "create" else 3
+    key = (str(user_id), operation)
+
+    with _usage_lock:
+
+        for old_key in list(_usage_history):
+
+            history = _usage_history[old_key]
+
+            while history and history[0] <= now - 3600:
+                history.popleft()
+
+            if not history:
+                del _usage_history[old_key]
+
+        if (
+            str(user_id) in _active_users
+            or len(_active_users) >= MAX_ACTIVE_WORKFLOWS
+        ):
+            raise HTTPException(
+                status_code=429,
+                detail="Processing capacity reached. Try again shortly.",
+                headers={"Retry-After": "30"},
+            )
+
+        if (
+            key not in _usage_history
+            and len(_usage_history) >= MAX_TRACKED_USERS
+        ):
+            raise HTTPException(
+                status_code=429,
+                detail="Service capacity reached.",
+                headers={"Retry-After": "60"},
+            )
+
+        history = _usage_history.setdefault(key, deque())
+
+        if len(history) >= limit:
+
+            retry_after = max(
+                1,
+                int(3600 - (now - history[0])) + 1,
+            )
+
+            raise HTTPException(
+                status_code=429,
+                detail="Hourly processing limit reached.",
+                headers={
+                    "Retry-After": str(retry_after)
+                },
+            )
+
+        history.append(now)
+        _active_users.add(str(user_id))
+
+    try:
+        yield
+
+    finally:
+
+        with _usage_lock:
+            _active_users.discard(str(user_id))
+
+
 def update_owned_case(
     token,
     case_id,
@@ -386,7 +606,7 @@ def update_owned_case(
 # Public Endpoints
 # --------------------------------------------------
 
-@app.get("/")
+@app.get("/api")
 def root():
 
     return {
@@ -458,103 +678,104 @@ async def create_case(
 
         # Authenticate before document extraction.
 
-        await run_in_threadpool(
+        user_id = await run_in_threadpool(
             db.authenticate_user,
             token,
         )
 
-        if not user_description.strip():
-
-            raise HTTPException(
-                status_code=400,
-                detail="Describe your consumer issue.",
-            )
-
-        if len(files) > MAX_FILES:
-
-            raise HTTPException(
-                status_code=413,
-                detail="Maximum 10 files allowed.",
-            )
-
-        for uploaded_file in files:
-
-            content = await uploaded_file.read(
-                MAX_FILE_BYTES + 1
-            )
-
-            if not content:
+        with protect_expensive_operation(user_id, "create"):
+            if not user_description.strip():
 
                 raise HTTPException(
                     status_code=400,
-                    detail="Empty file uploaded.",
+                    detail="Describe your consumer issue.",
                 )
 
-            if len(content) > MAX_FILE_BYTES:
+            if len(files) > MAX_FILES:
 
                 raise HTTPException(
                     status_code=413,
-                    detail="Maximum file size is 10 MB.",
+                    detail="Maximum 10 files allowed.",
                 )
 
-            total_bytes += len(content)
+            for uploaded_file in files:
 
-            if total_bytes > MAX_TOTAL_BYTES:
-
-                raise HTTPException(
-                    status_code=413,
-                    detail="Total upload limit is 25 MB.",
+                content = await uploaded_file.read(
+                    MAX_FILE_BYTES + 1
                 )
 
-            uploads.append(
-                UploadedEvidence(
-                    filename=uploaded_file.filename,
-                    file_bytes=content,
-                    allow_ai_vision=allow_ai_vision,
+                if not content:
+
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Empty file uploaded.",
+                    )
+
+                if len(content) > MAX_FILE_BYTES:
+
+                    raise HTTPException(
+                        status_code=413,
+                        detail="Maximum file size is 10 MB.",
+                    )
+
+                total_bytes += len(content)
+
+                if total_bytes > MAX_TOTAL_BYTES:
+
+                    raise HTTPException(
+                        status_code=413,
+                        detail="Total upload limit is 25 MB.",
+                    )
+
+                uploads.append(
+                    UploadedEvidence(
+                        filename=uploaded_file.filename,
+                        file_bytes=content,
+                        allow_ai_vision=allow_ai_vision,
+                    )
                 )
+
+            state, intake_result = await run_in_threadpool(
+                recovery_workflow.create_case,
+                user_description,
+                uploads,
+                preferred_response_language=(
+                    preferred_response_language
+                ),
+                consumer_country_code=(
+                    consumer_country_code
+                ),
+                locale=locale,
+                user_timezone=user_timezone,
             )
 
-        state, intake_result = await run_in_threadpool(
-            recovery_workflow.create_case,
-            user_description,
-            uploads,
-            preferred_response_language=(
-                preferred_response_language
-            ),
-            consumer_country_code=(
-                consumer_country_code
-            ),
-            locale=locale,
-            user_timezone=user_timezone,
-        )
+            row = await run_in_threadpool(
+                db.create_case,
+                token,
+                state,
+            )
 
-        row = await run_in_threadpool(
-            db.create_case,
-            token,
-            state,
-        )
-
-        return {
-            "case": row,
-            "intake": {
-                "ready_for_analysis": (
-                    intake_result.ready_for_analysis
-                ),
-                "successful_uploads": (
-                    intake_result.successful_uploads
-                ),
-                "failed_uploads": (
-                    intake_result.failed_uploads
-                ),
-                "duplicate_uploads": (
-                    intake_result.duplicate_uploads
-                ),
-                "failures": [
-                    failure.model_dump(mode="json")
-                    for failure in intake_result.failures
-                ],
-            },
-        }
+            return {
+                "case": row,
+                "intake": {
+                    "ready_for_analysis": (
+                        intake_result.ready_for_analysis
+                    ),
+                    "successful_uploads": (
+                        intake_result.successful_uploads
+                    ),
+                    "failed_uploads": (
+                        intake_result.failed_uploads
+                    ),
+                    "duplicate_uploads": (
+                        intake_result.duplicate_uploads
+                    ),
+                    "failures": [
+                        failure.model_dump(mode="json")
+                        for failure in intake_result.failures
+                    ],
+                },
+            }
 
     finally:
 
@@ -603,17 +824,20 @@ def process_case(
     token: AccessToken,
 ):
 
-    return update_owned_case(
-        token,
-        case_id,
-        body.expected_version,
-        lambda state: recovery_workflow.process_case(
-            state,
-            allow_ai_processing=(
-                body.allow_ai_processing
+    user_id = get_database_service().authenticate_user(token)
+
+    with protect_expensive_operation(user_id, "analysis"):
+        return update_owned_case(
+            token,
+            case_id,
+            body.expected_version,
+            lambda state: recovery_workflow.process_case(
+                state,
+                allow_ai_processing=(
+                    body.allow_ai_processing
+                ),
             ),
-        ),
-    )
+        )
 
 
 # --------------------------------------------------
@@ -637,20 +861,23 @@ def retry_case(
             ),
         )
 
-    return update_owned_case(
-        token,
-        case_id,
-        body.expected_version,
-        lambda state: recovery_workflow.retry_case(
-            state,
-            additional_information=(
-                body.additional_information
+    user_id = get_database_service().authenticate_user(token)
+
+    with protect_expensive_operation(user_id, "analysis"):
+        return update_owned_case(
+            token,
+            case_id,
+            body.expected_version,
+            lambda state: recovery_workflow.retry_case(
+                state,
+                additional_information=(
+                    body.additional_information
+                ),
+                allow_ai_processing=(
+                    body.allow_ai_processing
+                ),
             ),
-            allow_ai_processing=(
-                body.allow_ai_processing
-            ),
-        ),
-    )
+        )
 
 
 # --------------------------------------------------
@@ -843,3 +1070,47 @@ def delete_case(
         body.expected_version,
         body.confirmed,
     )
+
+
+# --------------------------------------------------
+# PRODUCTION FRONTEND
+# --------------------------------------------------
+
+from pathlib import Path
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
+
+FRONTEND_DIST = (
+    Path(__file__).resolve().parents[2]
+    / "frontend"
+    / "dist"
+)
+
+if (FRONTEND_DIST / "index.html").is_file():
+
+    if (FRONTEND_DIST / "assets").is_dir():
+
+        app.mount(
+            "/assets",
+            StaticFiles(
+                directory=str(FRONTEND_DIST / "assets")
+            ),
+            name="frontend-assets",
+        )
+
+    @app.get("/retrivo.svg", include_in_schema=False)
+    def frontend_favicon():
+
+        return FileResponse(
+            FRONTEND_DIST / "retrivo.svg",
+            media_type="image/svg+xml",
+        )
+
+    @app.get("/", include_in_schema=False)
+    @app.get("/app", include_in_schema=False)
+    def frontend_application():
+
+        return FileResponse(
+            FRONTEND_DIST / "index.html",
+            media_type="text/html",
+        )

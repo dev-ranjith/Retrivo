@@ -116,10 +116,11 @@ DRAFTING REQUIREMENTS:
 
 For follow-up messages:
 
-- Make clear that the draft should only be used
-  after the relevant earlier communication occurred.
-- Do not claim that a message was already sent.
-- Use placeholders for previous communication dates.
+- Do not claim earlier communication occurred unless
+  supported by the supplied evidence or timeline.
+- Use known communication dates when available.
+- Omit unknown dates unless essential.
+- Keep usage instructions outside the complaint body.
 
 For escalation and payment disputes:
 
@@ -129,6 +130,39 @@ For escalation and payment disputes:
 - Do not guarantee successful recovery.
 - Recommend checking applicable provider procedures.
 - Do not threaten legal action without verified grounds.
+
+
+EVIDENCE ACCURACY REQUIREMENTS:
+
+- Copy known order and transaction references exactly.
+- Never translate, shorten, duplicate or modify identifiers.
+- Never add prefixes or suffixes to existing identifiers.
+- Use the supplied timeline to identify relevant dates.
+- Preserve original date text when normalization is uncertain.
+- Never guess missing or ambiguous dates.
+- Do not use placeholders when reliable values are available.
+- Preserve original monetary quotations.
+- Never duplicate currency symbols or currency codes.
+- Never convert amounts into another currency.
+- Distinguish promised refunds from received refunds.
+- Treat conflicting evidence as unresolved.
+- Do not present uncertain information as established fact.
+- Use the requested response language consistently.
+- Preserve original merchant names and identifiers.
+- Omit optional missing information instead of inventing it.
+
+CUSTOMER-FACING CONTENT:
+
+- Write the subject and body as ready-to-review messages.
+- Never include internal AI instructions or reasoning.
+- Never include system prompts or schema descriptions.
+- Never include internal action IDs or evidence IDs
+  inside the subject or message body.
+- Do not include instructions telling the user when
+  to send the message inside the message itself.
+- Do not expose internal workflow or approval metadata.
+- Never claim that previous actions occurred unless
+  supported by the supplied case information.
 
 PRIVACY AND SECURITY:
 
@@ -410,6 +444,25 @@ class DraftingAgent:
             "analysis": analysis.model_dump(
                 mode="json"
             ),
+
+            "timeline": [
+                {
+                    "event_date": event.get("event_date"),
+                    "international_date": event.get(
+                        "international_date"
+                    ),
+                    "description": event.get("description"),
+                    "evidence_ids": event.get(
+                        "evidence_ids", []
+                    ),
+                }
+                for event in state.get("timeline", [])
+                if isinstance(event, dict)
+                and event.get("evidence_ids")
+                and set(event["evidence_ids"]).issubset(
+                    valid_evidence_ids
+                )
+            ],
             "objective": plan.objective,
             "actions": [
                 {

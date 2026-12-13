@@ -381,6 +381,41 @@ def validate_evidence_references(
     return output
 
 
+
+def validate_exact_references(analysis, evidence):
+
+    evidence_texts = [
+        item.extracted_text
+        for item in evidence
+    ]
+
+    for field in (
+        "order_reference",
+        "transaction_reference",
+    ):
+
+        reference = getattr(analysis, field, None)
+
+        if reference is None:
+            continue
+
+        reference = reference.strip()
+
+        if not reference or not any(
+            reference in text
+            for text in evidence_texts
+        ):
+            setattr(analysis, field, None)
+
+            analysis.uncertainties.append(
+                f"{field.replace('_', ' ')} "
+                "could not be matched to the original evidence."
+            )
+
+        else:
+            setattr(analysis, field, reference)
+
+
 def normalize_financial_details(analysis):
 
     financial = analysis.financial_details
@@ -604,14 +639,50 @@ class AnalysisAgent:
             ),
         ]
 
-        response = self.router.invoke(
-            messages=messages,
-            task_type=TaskType.REASONING,
-        )
+        # Bounded recovery for malformed AI JSON.
+        for attempt in range(2):
 
-        output = parse_analysis_response(
-            response.content
-        )
+            response = self.router.invoke(
+                messages=messages,
+                task_type=TaskType.REASONING,
+            )
+
+            try:
+
+                output = parse_analysis_response(
+                    response.content
+                )
+
+                break
+
+            except json.JSONDecodeError as exc:
+
+                logger.warning(
+                    "Invalid analysis JSON: attempt=%s "
+                    "line=%s column=%s",
+                    attempt + 1,
+                    exc.lineno,
+                    exc.colno,
+                )
+
+                if attempt == 1:
+                    raise
+
+                messages = [
+                    SystemMessage(
+                        content=(
+                            messages[0].content
+                            + "\n\nCRITICAL OUTPUT REQUIREMENTS:\n"
+                            + "Return one complete valid JSON object. "
+                            + "No markdown, commentary or reasoning. "
+                            + "Follow the supplied schema exactly. "
+                            + "Keep the response concise without "
+                            + "omitting required fields. "
+                            + "Do not invent missing evidence."
+                        )
+                    ),
+                    *messages[1:],
+                ]
 
         output = validate_evidence_references(
             output,
@@ -654,6 +725,8 @@ class AnalysisAgent:
             analysis.language_context.preferred_response_language = (
                 language_context.preferred_response_language
             )
+
+        validate_exact_references(analysis, evidence)
 
         normalize_financial_details(analysis)
 

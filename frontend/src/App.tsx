@@ -1177,11 +1177,33 @@ function App() {
                 <div>
                   <strong>Before uploading</strong>
                   <p>
-                    Remove passwords, PINs, full payment card
+                    Remove passwords, PINs, OTPs, full payment card
                     numbers and unnecessary personal information.
-                    Extracted evidence and case details are saved
-                    to your account. Authorized AI processing
-                    may send relevant content to AI providers.
+                  </p>
+                  <p>
+                    Uploaded documents are processed temporarily.
+                    Retrivo does not permanently store original files.
+                    Extracted text, case details and generated results
+                    are stored in your account database.
+                  </p>
+                  <p>
+                    When you authorize AI processing, relevant text,
+                    images or rendered document pages may be sent to
+                    external AI providers. Their own data handling
+                    and retention policies may apply.
+                  </p>
+                  <p>
+                    You can delete your case from your account.
+                    This does not necessarily remove information
+                    already processed by external providers.
+                  </p>
+                  <p>
+                    Retrivo provides informational assistance,
+                    not professional legal advice or guaranteed
+                    financial recovery. Review all AI-generated
+                    information before taking action.
+                    External actions require your approval
+                    and are not submitted automatically.
                   </p>
                 </div>
               </div>
@@ -1377,12 +1399,13 @@ function App() {
 
                     <div>
                       <strong>Protect your information</strong>
-
                       <p>
-                        Do not include passwords, PINs, full card
-                        numbers or unnecessary personal information.
-                        Additional information will be saved to your
-                        case and may be processed by AI providers.
+                        Do not include passwords, PINs, OTPs,
+                        full card numbers or unnecessary personal
+                        information. Additional information will
+                        be saved to your case and relevant content
+                        may be sent to external AI providers
+                        when you authorize analysis.
                       </p>
                     </div>
                   </div>
@@ -1443,8 +1466,7 @@ function App() {
                           {' '}
                           {text(amount.original_text) ||
                             'Amount requires verification'}
-                          {' '}
-                          {text(amount.currency)}
+
                         </p>
                       ))
                     : <p>No reliable amount identified.</p>}
@@ -1460,8 +1482,30 @@ function App() {
                 </div>
 
                 <div className="detail-block">
-                  <h3>Reported findings</h3>
-                  <StringList value={analysis.confirmed_facts} />
+                  <h3>Evidence-backed findings</h3>
+
+                  {asList(analysis.evidence_backed_facts).length > 0 ? (
+                    <ul className="detail-list">
+                      {asList(analysis.evidence_backed_facts).map(
+                        (fact, index) => (
+                          <li key={index}>
+                            {text(fact.statement)}
+                            {' '}
+                            <small>
+                              ({humanize(fact.source)})
+                            </small>
+                          </li>
+                        )
+                      )}
+                    </ul>
+                  ) : (
+                    <p>No evidence-backed findings available.</p>
+                  )}
+
+                  <small>
+                    Findings are based on supplied evidence
+                    and are not independently verified.
+                  </small>
                 </div>
 
                 <div className="detail-block">
@@ -1482,9 +1526,16 @@ function App() {
 
                       <div>
                         <strong>
-                          {text(event.event_date) ||
-                            text(asObject(event.international_date).original_text) ||
-                            'Date uncertain'}
+                          {asObject(event.international_date).ambiguous === true
+                            ? (
+                                text(asObject(event.international_date).original_text) ||
+                                'Date uncertain'
+                              )
+                            : (
+                                text(asObject(event.international_date).original_text) ||
+                                text(event.event_date) ||
+                                'Date uncertain'
+                              )}
                         </strong>
 
                         <p>{text(event.description)}</p>
@@ -1787,7 +1838,11 @@ function App() {
 
                       <div>
                         <strong>{text(item.reason)}</strong>
-                        <p>{formatDate(item.scheduled_at)}</p>
+                        {text(item.scheduled_at) ? (
+                          <p>{formatDate(item.scheduled_at)}</p>
+                        ) : text(item.created_at) ? (
+                          <p>Recorded: {formatDate(item.created_at)}</p>
+                        ) : null}
 
                         <Status
                           value={

@@ -5,6 +5,8 @@ import math
 import time
 
 from io import BytesIO
+from threading import RLock
+from functools import wraps
 
 import pypdfium2 as pdfium
 
@@ -20,6 +22,20 @@ from backend.services.document_validator import (
 # ============================================================
 # CONFIGURATION
 # ============================================================
+
+_pdfium_lock = RLock()
+
+
+def synchronize_pdfium(function):
+
+    @wraps(function)
+    def wrapped(*args, **kwargs):
+
+        with _pdfium_lock:
+            return function(*args, **kwargs)
+
+    return wrapped
+
 
 MAX_PDF_PAGES = 30
 
@@ -282,6 +298,7 @@ def calculate_render_scale(
 # SINGLE PAGE RENDERING
 # ============================================================
 
+@synchronize_pdfium
 def render_single_page(
     document,
     page_number: int,
@@ -420,6 +437,7 @@ def render_single_page(
 
 class PDFRenderer:
 
+    @synchronize_pdfium
     def render(
         self,
         filename: str,
@@ -627,5 +645,6 @@ def get_pdf_renderer_capabilities() -> dict:
         "raw_file_persistence": False,
         "external_ai_calls": False,
         "ocr_supported": False,
+        "thread_synchronization": True,
         "process_isolation": False,
     }
