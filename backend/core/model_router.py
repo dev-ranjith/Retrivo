@@ -1,5 +1,9 @@
 
 import time
+import logging
+
+# RETRIVO_ROUTER_DIAGNOSTICS
+logger = logging.getLogger("uvicorn.error")
 
 from dataclasses import dataclass, field
 from typing import Any
@@ -349,6 +353,12 @@ class ModelRouter:
 
         candidates = self.get_candidates(task_type)
 
+        logger.info(
+            "AI routing: task=%s candidates=%s",
+            task_type.value,
+            [item.model_id for item in candidates],
+        )
+
         if not candidates:
 
             raise NoAvailableModelError(
@@ -399,6 +409,11 @@ class ModelRouter:
 
                 if not allowed:
 
+                    logger.warning(
+                        "AI model skipped: model=%s reason=local_quota",
+                        model_id,
+                    )
+
                     break
 
                 try:
@@ -413,6 +428,11 @@ class ModelRouter:
                         model = model.bind_tools(tools)
 
                 except ProviderFactoryError:
+
+                    logger.warning(
+                        "AI model skipped: model=%s reason=provider_initialization",
+                        model_id,
+                    )
 
                     break
 
@@ -504,6 +524,25 @@ class ModelRouter:
                                 ),
                                 reason=decision.reason,
                             )
+                        )
+
+                        status_code = getattr(
+                            error, "status_code", None
+                        )
+
+                        if not isinstance(status_code, int):
+                            status_code = None
+
+                        logger.warning(
+                            "AI failure: model=%s provider=%s error=%s "
+                            "http_status=%s category=%s action=%s cooldown=%s",
+                            model_id,
+                            provider,
+                            type(error).__name__,
+                            status_code,
+                            decision.category.value,
+                            decision.action.value,
+                            decision.cooldown_seconds,
                         )
 
                         if decision.block_provider:
