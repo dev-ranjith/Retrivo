@@ -1,0 +1,64 @@
+# Virtual environments
+venv/
+.venv/
+env/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials.json
+token.json
+
+# Python cache
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# User data and sensitive documents
+uploads/
+storage/
+data/private/
+data/uploads/
+*.sqlite
+*.sqlite3
+*.db
+
+# Logs
+logs/
+*.log
+
+# Frontend dependencies and builds
+node_modules/
+dist/
+build/
+.next/
+
+# Test coverage
+.coverage
+htmlcov/
+
+# IDE settings
+.vscode/
+.idea/
+
+# Operating system files
+.DS_Store
+Thumbs.db
+
+# Backup and temporary files
+*.bak
+*.backup
+*.tmp
+*.temp
+*.old
+*.swp
+*.swo
+*~
+
+# Local security reports
+security_reports/
