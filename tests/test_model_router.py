@@ -292,7 +292,7 @@ def test_circuit_breaker_fallback():
 # TEST 05: CROSS-PROVIDER RATE LIMIT FALLBACK
 # ============================================================
 
-def test_rate_limit_cross_provider_fallback():
+def test_rate_limit_model_specific_fallback():
 
     router, models, _ = create_router(
         responses={
@@ -307,13 +307,19 @@ def test_rate_limit_cross_provider_fallback():
 
     result = router.invoke("Test rate limit")
 
-    assert result.model_id == GEMINI
-    assert result.provider == "gemini"
+    assert result.model_id == SECONDARY
+    assert result.provider == "groq"
     assert result.fallback_used
     assert result.total_attempts == 2
 
-    assert models[SECONDARY].calls == 0
+    assert models[SECONDARY].calls == 1
     assert models[QWEN].calls == 0
+
+    assert models[GEMINI].calls == 0
+
+    assert router.quota.get_quota_status(
+        SECONDARY
+    )["cooldown_remaining"] == 0
 
     status = router.quota.get_quota_status(PRIMARY)
 
@@ -870,6 +876,10 @@ def test_final_integration_report():
                     429,
                 )
             ],
+            SECONDARY: [
+                MockAPIError("Rate limit exceeded", 429),
+            ],
+
             GEMINI: [
                 "RETRIVO_INTEGRATION_READY"
             ],
@@ -902,7 +912,7 @@ def test_final_integration_report():
 
     assert result.provider == "gemini"
     assert result.fallback_used
-    assert result.total_attempts == 2
+    assert result.total_attempts == 3
 
 
 # ============================================================

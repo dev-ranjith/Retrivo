@@ -402,7 +402,7 @@ class ModelRouter:
 
                     break
 
-                allowed, _ = self.quota.can_request(
+                allowed, quota_reason = self.quota.can_request(
                     model_id,
                     estimated_tokens,
                 )
@@ -410,8 +410,9 @@ class ModelRouter:
                 if not allowed:
 
                     logger.warning(
-                        "AI model skipped: model=%s reason=local_quota",
+                        "AI model skipped: model=%s reason=%s",
                         model_id,
+                        quota_reason,
                     )
 
                     break
@@ -558,26 +559,19 @@ class ModelRouter:
                                 decision.cooldown_seconds,
                             )
 
-                            if decision.category in (
-                                ErrorCategory.RATE_LIMIT,
-                                ErrorCategory.QUOTA_EXHAUSTED,
-                            ):
 
-                                # Conservative provider-wide
-                                # cooldown for this request.
+                        if decision.category == ErrorCategory.QUOTA_EXHAUSTED:
 
-                                blocked_providers.add(
-                                    provider
-                                )
+                            blocked_providers.add(provider)
 
-                                for other in candidates:
+                            for other in candidates:
 
-                                    if other.provider == candidate.provider:
+                                if other.provider == candidate.provider:
 
-                                        self.quota.set_cooldown(
-                                            other.model_id,
-                                            decision.cooldown_seconds,
-                                        )
+                                    self.quota.set_cooldown(
+                                        other.model_id,
+                                        decision.cooldown_seconds,
+                                    )
 
                         if decision.action == RecoveryAction.STOP:
 
